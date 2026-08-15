@@ -82,7 +82,7 @@ function newBox(powerMax, opening = false) {
   return cards;
 }
 
-function startGame(stage = 0, playerHp = MAX_PLAYER_HP, defeated = 0, bout = 1, totalBouts = 1, lastEnemyRevealType = null) {
+function startGame(stage = 0, playerHp = MAX_PLAYER_HP, defeated = 0, bout = 1, totalBouts = 1, lastEnemyRevealType = null, generalRoundsUsed = 0, tacticUnlocked = false, forceTacticOpening = false) {
   const config = STAGES[stage] || STAGES.at(-1);
   const enemyHp = 80 + defeated * 30;
   state = {
@@ -101,12 +101,15 @@ function startGame(stage = 0, playerHp = MAX_PLAYER_HP, defeated = 0, bout = 1, 
     locked: false,
     bout,
     totalBouts,
-    milestoneGeneralShown: totalBouts > 3,
-    milestoneTacticShown: totalBouts > 5,
+    generalRoundsUsed,
+    tacticUnlocked,
+    forceTacticOpening,
+    tacticIntroductionPending: false,
     defeated
   };
 
-  prepareChoiceRow();
+  prepareOpeningRow();
+  state.forceTacticOpening = false;
   prepareEnemy();
   render();
   $("phaseLabel").textContent = "择策";
@@ -144,137 +147,86 @@ function specialProgressText(special, basics) {
     : `${special.name}（需${special.affinity}牌）`;
 }
 
-function rotateSpecialToBack(box) {
-  let attempts = box.length;
-  while (box[0]?.kind === "special" && attempts > 0) {
-    box.push(box.shift());
-    attempts--;
-  }
-  if (box[0]?.kind === "special") box[0] = normalCard(STAGES[state.stage].maxPower);
+function specialLimitForRound(totalBouts) {
+  if (totalBouts < 3) return 0;
+  return state.tacticUnlocked ? 2 : 1;
 }
 
-function isSpecialUnlocked(card) {
+function isSpecialUnlockedForRound(card, totalBouts) {
   if (card.kind !== "special") return true;
-  if (card.subtype === "将牌") return state.totalBouts >= 3;
-  if (card.subtype === "锦囊牌") return state.totalBouts >= 5;
+  if (card.subtype === "将牌") return totalBouts >= 3;
+  if (card.subtype === "锦囊牌") return state.tacticUnlocked;
   return true;
 }
 
-function hideLockedSpecials() {
-  state.boxes.forEach(box => {
-    let attempts = box.length;
-    while (box[0]?.kind === "special" && !isSpecialUnlocked(box[0]) && attempts > 0) {
-      box.push(box.shift());
-      attempts--;
-    }
-    if (box[0]?.kind === "special" && !isSpecialUnlocked(box[0])) {
-      box[0] = normalCard();
-    }
-  });
+function normalCardAvoiding(blockedNames) {
+  const alternatives = TYPES.filter(type => !blockedNames.has(type));
+  return normalCard(alternatives[Math.floor(Math.random() * alternatives.length)] || TYPES[0]);
 }
 
-function ensurePlayableBoxes() {
-  let basicCount = state.boxes.filter(box => box[0]?.kind === "normal").length;
-  for (let index = state.boxes.length - 1; index >= 0 && basicCount < 3; index--) {
-    if (state.boxes[index][0]?.kind === "special") {
-      rotateSpecialToBack(state.boxes[index]);
-      basicCount++;
-    }
-  }
-}
-
-function ensureNextCardDiffers(index, previousCard) {
-  const box = state.boxes[index];
-  if (!box[0] || box[0].name !== previousCard.name) return;
-
-  const replacementIndex = box.findIndex((candidate, candidateIndex) =>
-    candidateIndex > 0 && candidate.kind === box[0].kind && candidate.name !== previousCard.name
+function specialCardAvoiding(subtype, blockedNames) {
+  const alternatives = SPECIAL_DEFS.filter(card =>
+    card.subtype === subtype && !blockedNames.has(card.name)
   );
-  if (replacementIndex > 0) {
-    [box[0], box[replacementIndex]] = [box[replacementIndex], box[0]];
-    return;
-  }
-
-  if (box[0].kind === "normal") {
-    const alternatives = TYPES.filter(type => type !== previousCard.name);
-    box[0] = normalCard(alternatives[Math.floor(Math.random() * alternatives.length)]);
-  } else {
-    const alternatives = SPECIAL_DEFS.filter(card => card.name !== previousCard.name);
-    box[0] = specialCard(alternatives[Math.floor(Math.random() * alternatives.length)].name);
-  }
+  const pool = alternatives.length ? alternatives : SPECIAL_DEFS.filter(card => card.subtype === subtype);
+  return specialCard(pool[Math.floor(Math.random() * pool.length)].name);
 }
 
-function replacementCard(kind, blockedNames) {
-  if (kind === "normal") {
-    const alternatives = TYPES.filter(type => !blockedNames.has(type));
-    return normalCard(alternatives[Math.floor(Math.random() * alternatives.length)] || TYPES[0]);
-  }
-  const alternatives = SPECIAL_DEFS.filter(card => !blockedNames.has(card.name));
-  return specialCard((alternatives[Math.floor(Math.random() * alternatives.length)] || SPECIAL_DEFS[0]).name);
-}
-
-function ensureVisibleDiversity() {
+function prepareOpeningRow() {
   const visibleCounts = {};
-  state.boxes.forEach((box, index) => {
+  state.boxes.forEach(box => {
     const current = box[0];
-    const mustChange = current.name === state.lastTakenNames[index] || (visibleCounts[current.name] || 0) >= 2;
-    if (mustChange) {
-      const replacementIndex = box.findIndex((candidate, candidateIndex) =>
-        candidateIndex > 0 &&
-        candidate.kind === current.kind &&
-        candidate.name !== state.lastTakenNames[index] &&
-        (visibleCounts[candidate.name] || 0) < 2
-      );
-
-      const oldTop = box.shift();
-      if (replacementIndex > 0) {
-        const adjustedIndex = replacementIndex - 1;
-        const [replacement] = box.splice(adjustedIndex, 1);
-        box.unshift(replacement);
-      } else {
-        const blockedNames = new Set([
-          state.lastTakenNames[index],
-          ...Object.keys(visibleCounts).filter(name => visibleCounts[name] >= 2)
-        ].filter(Boolean));
-        box.unshift(replacementCard(current.kind, blockedNames));
-      }
-      box.push(oldTop);
+    if ((visibleCounts[current.name] || 0) >= 2) {
+      const blocked = new Set(Object.keys(visibleCounts).filter(name => visibleCounts[name] >= 2));
+      box[0] = normalCardAvoiding(blocked);
     }
     visibleCounts[box[0].name] = (visibleCounts[box[0].name] || 0) + 1;
   });
-}
 
-function forceVisibleSpecial(subtype) {
-  const visibleCards = state.boxes.map(box => box[0]);
-  if (visibleCards.some(card => card.subtype === subtype)) return;
-
-  const existingSpecialIndex = visibleCards.findIndex(card => card.kind === "special");
-  const targetIndex = existingSpecialIndex >= 0 ? existingSpecialIndex : state.boxes.length - 1;
-  const box = state.boxes[targetIndex];
-  const definitions = SPECIAL_DEFS.filter(card =>
-    card.subtype === subtype && card.name !== state.lastTakenNames[targetIndex]
-  );
-  const forced = definitions[Math.floor(Math.random() * definitions.length)];
-  box.push(box.shift());
-  box.unshift(specialCard(forced.name));
-}
-
-function ensureMilestoneSpecials() {
-  if (state.totalBouts === 3 && !state.milestoneGeneralShown) {
-    forceVisibleSpecial("将牌");
-    state.milestoneGeneralShown = true;
-  }
-  if (state.totalBouts === 5 && !state.milestoneTacticShown) {
-    forceVisibleSpecial("锦囊牌");
-    state.milestoneTacticShown = true;
+  const milestoneSubtype = state.forceTacticOpening
+    ? "锦囊牌"
+    : state.totalBouts === 3
+    ? "将牌"
+    : null;
+  if (milestoneSubtype) {
+    state.boxes[4][0] = specialCardAvoiding(milestoneSubtype, new Set());
   }
 }
 
-function prepareChoiceRow() {
-  hideLockedSpecials();
-  ensurePlayableBoxes();
-  ensureVisibleDiversity();
-  ensureMilestoneSpecials();
+function prepareRefreshedColumn(index, previousName, forcedSubtype = null, displayRound = state.totalBouts) {
+  const box = state.boxes[index];
+  const otherVisible = state.boxes
+    .map((otherBox, otherIndex) => otherIndex === index ? null : otherBox[0])
+    .filter(Boolean);
+  const nameCounts = otherVisible.reduce((counts, card) => {
+    counts[card.name] = (counts[card.name] || 0) + 1;
+    return counts;
+  }, {});
+  const blockedNames = new Set([
+    previousName,
+    ...Object.keys(nameCounts).filter(name => nameCounts[name] >= 2)
+  ].filter(Boolean));
+
+  if (forcedSubtype) {
+    box.unshift(specialCardAvoiding(forcedSubtype, blockedNames));
+    return;
+  }
+
+  const candidate = box[0];
+  const visibleSpecials = otherVisible.filter(card => card.kind === "special").length;
+  const specialAllowed = candidate.kind === "special" &&
+    isSpecialUnlockedForRound(candidate, displayRound) &&
+    visibleSpecials < specialLimitForRound(displayRound);
+  const repeated = candidate.name === previousName || (nameCounts[candidate.name] || 0) >= 2;
+
+  if (candidate.kind === "special" && specialAllowed && !repeated) return;
+  if (candidate.kind === "normal" && !repeated) return;
+
+  if (candidate.kind === "special" && specialAllowed) {
+    box.unshift(specialCardAvoiding(candidate.subtype, blockedNames));
+  } else {
+    box.unshift(normalCardAvoiding(blockedNames));
+  }
 }
 
 function cardHTML(card, extra = "") {
@@ -296,7 +248,6 @@ function formationHTML(basics, special, hideBasics = false, hideSpecial = false)
 }
 
 function render() {
-  prepareChoiceRow();
   const config = STAGES[state.stage];
   $("stageTitle").textContent = `第${state.defeated + 1}回 · 第${state.bout}轮`;
   $("enemyName").textContent = config.name;
@@ -337,8 +288,19 @@ function takeCard(index) {
   if (!state.boxes[index].length) {
     state.boxes[index] = newBox(STAGES[state.stage].maxPower);
   }
-  ensurePlayableBoxes();
-  ensureNextCardDiffers(index, card);
+  const completesRound = card.kind === "normal" && state.selected.length === 2;
+  const nextTotalBouts = state.totalBouts + (completesRound ? 1 : 0);
+  const unlocksTactic = completesRound &&
+    state.special?.subtype === "将牌" &&
+    state.generalRoundsUsed === 1 &&
+    !state.tacticUnlocked;
+  const forcedSubtype = completesRound && nextTotalBouts === 3
+    ? "将牌"
+    : unlocksTactic
+      ? "锦囊牌"
+      : null;
+  prepareRefreshedColumn(index, card.name, forcedSubtype, nextTotalBouts);
+  if (unlocksTactic) state.tacticIntroductionPending = true;
 
   if (card.kind === "special") {
     state.special = card;
@@ -434,6 +396,10 @@ function calculateBattle() {
 }
 
 function resolveRound() {
+  if (state.special?.subtype === "将牌") {
+    state.generalRoundsUsed++;
+    if (state.generalRoundsUsed >= 2) state.tacticUnlocked = true;
+  }
   const { playerResult, enemyResult } = calculateBattle();
   state.enemyHp -= playerResult.damage;
   state.playerHp -= enemyResult.damage;
@@ -479,14 +445,24 @@ function showResult(playerResult, enemyResult) {
   openModal();
   $("continueBtn").onclick = () => {
     closeModal();
-    if (won) startGame((state.stage + 1) % STAGES.length, MAX_PLAYER_HP, state.defeated + 1, 1, state.totalBouts + 1, state.lastEnemyRevealType);
+    if (won) startGame(
+      (state.stage + 1) % STAGES.length,
+      MAX_PLAYER_HP,
+      state.defeated + 1,
+      1,
+      state.totalBouts + 1,
+      state.lastEnemyRevealType,
+      state.generalRoundsUsed,
+      state.tacticUnlocked,
+      state.tacticIntroductionPending
+    );
     else {
       state.selected = [];
       state.special = null;
       state.locked = false;
       state.bout++;
       state.totalBouts++;
-      prepareChoiceRow();
+      state.tacticIntroductionPending = false;
       prepareEnemy();
       $("phaseLabel").textContent = "择策";
       setStatus("观察对方的新牌，重新构建你的论辩阵容。");
