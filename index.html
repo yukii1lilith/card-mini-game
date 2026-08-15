@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>三国文斗 · 智能书籍互动原型</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="game-shell">
+    <header class="topbar">
+      <div class="book-title">
+        <small>智能书籍 · 三国演义</small>
+        <h1>三国文斗</h1>
+      </div>
+      <div class="chapter" id="stageTitle">第一回</div>
+      <nav class="tools">
+        <button id="helpBtn" class="text-btn">规则</button>
+        <button id="restartBtn" class="text-btn">重开</button>
+      </nav>
+    </header>
+
+    <section class="rule-ribbon" aria-label="克制规则">
+      <span class="moral">道义</span><i>克</i><span class="sophistry">诡辩</span><i>克</i>
+      <span class="logic">事理</span><i>克</i><span class="emotion">情感</span><i>克</i><span class="moral">道义</span>
+    </section>
+
+    <section class="info-hub" aria-live="polite">
+      <div class="phase" id="phaseLabel">择策</div>
+      <div class="message" id="status">观察对方的已知牌，从下方选择你的论辩阵容。</div>
+      <div class="progress" id="selectionProgress">基本牌 0/3 · 特殊牌未选择</div>
+    </section>
+
+    <section class="duel-board">
+      <article class="combatant enemy-combatant">
+        <div class="identity">
+          <div><small>对手</small><strong id="enemyName">司马门客</strong></div>
+          <span id="enemyHpText">80 / 80</span>
+        </div>
+        <div class="hp-track"><i id="enemyHpBar"></i></div>
+        <div class="formation">
+          <div class="special-position"><span>将 / 囊</span><div id="enemySpecialSlot"></div></div>
+          <div id="enemySlots" class="combat-slots"></div>
+        </div>
+      </article>
+
+      <div class="versus"><b>辩</b><span>VS</span></div>
+
+      <article class="combatant player-combatant">
+        <div class="identity">
+          <div><small>读者</small><strong>我方阵容</strong></div>
+          <span id="playerHpText">150 / 150</span>
+        </div>
+        <div class="hp-track player-track"><i id="playerHpBar"></i></div>
+        <div class="formation">
+          <div id="playerSlots" class="combat-slots"></div>
+          <div class="special-position"><span>将 / 囊</span><div id="playerSpecialSlot"></div></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="choice-area">
+      <div class="section-title"><span>当前可选牌</span><small>每列取走后才会出现下一张</small></div>
+      <div id="blindBoxes" class="blind-boxes"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <button id="modalClose" class="modal-x" aria-label="关闭">×</button>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+  <script src="game.js"></script>
+</body>
+</html>
