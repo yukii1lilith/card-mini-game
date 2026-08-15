@@ -1,9 +1,9 @@
 const TYPES = ["道义", "诡辩", "事理", "情感"];
 const BEATS = { 道义: "诡辩", 诡辩: "事理", 事理: "情感", 情感: "道义" };
 const MAX_PLAYER_HP = 150;
-const BASIC_RATE = 0.70;
-const GENERAL_RATE = 0.24;
-const TACTIC_RATE = 0.06;
+const BASIC_RATE = 0.60;
+const GENERAL_RATE = 0.32;
+const TACTIC_RATE = 0.08;
 const BASE_CARD_DAMAGE = 3;
 
 const CARD_IMAGES = {
@@ -38,8 +38,10 @@ let state;
 const $ = id => document.getElementById(id);
 const makeId = () => crypto.randomUUID?.() || Math.random().toString(36).slice(2);
 
-function normalCard() {
-  const type = TYPES[Math.floor(Math.random() * TYPES.length)];
+function normalCard(forcedType) {
+  const type = TYPES.includes(forcedType)
+    ? forcedType
+    : TYPES[Math.floor(Math.random() * TYPES.length)];
   return {
     id: makeId(),
     kind: "normal",
@@ -74,26 +76,37 @@ function drawCard(powerMax = 3) {
   return specialCard();
 }
 
-function newBox(powerMax) {
-  return Array.from({ length: 14 }, () => drawCard(powerMax));
+function newBox(powerMax, opening = false) {
+  const cards = Array.from({ length: 14 }, () => drawCard(powerMax));
+  if (opening) cards[0] = normalCard(powerMax);
+  return cards;
 }
 
-function startGame(stage = 0, playerHp = MAX_PLAYER_HP) {
+function startGame(stage = 0, playerHp = MAX_PLAYER_HP, defeated = 0, bout = 1, totalBouts = 1, lastEnemyRevealType = null) {
   const config = STAGES[stage] || STAGES.at(-1);
+  const enemyHp = 80 + defeated * 30;
   state = {
     stage,
     playerHp,
-    enemyHp: config.hp,
-    enemyMaxHp: config.hp,
-    boxes: Array.from({ length: 5 }, () => newBox(config.maxPower)),
+    enemyHp,
+    enemyMaxHp: enemyHp,
+    boxes: Array.from({ length: 5 }, () => newBox(config.maxPower, true)),
+    lastTakenNames: Array(5).fill(null),
     selected: [],
     special: null,
     enemyHand: [],
     enemySpecial: null,
+    enemyRevealIndex: 0,
+    lastEnemyRevealType,
     locked: false,
-    round: 1
+    bout,
+    totalBouts,
+    milestoneGeneralShown: totalBouts > 3,
+    milestoneTacticShown: totalBouts > 5,
+    defeated
   };
 
+  prepareChoiceRow();
   prepareEnemy();
   render();
   $("phaseLabel").textContent = "择策";
@@ -103,7 +116,18 @@ function startGame(stage = 0, playerHp = MAX_PLAYER_HP) {
 function prepareEnemy() {
   const maxPower = STAGES[state.stage].maxPower;
   state.enemyHand = [normalCard(maxPower), normalCard(maxPower), normalCard(maxPower)];
-  state.enemySpecial = Math.random() < GENERAL_RATE + TACTIC_RATE ? specialCard() : null;
+  state.enemyRevealIndex = Math.floor(Math.random() * state.enemyHand.length);
+  const availableTypes = TYPES.filter(type => type !== state.lastEnemyRevealType);
+  const revealType = availableTypes[Math.floor(Math.random() * availableTypes.length)];
+  state.enemyHand[state.enemyRevealIndex] = normalCard(revealType);
+  state.lastEnemyRevealType = revealType;
+  const availableSubtypes = new Set(
+    state.boxes.map(box => box[0]).filter(card => card.kind === "special").map(card => card.subtype)
+  );
+  const availableSpecials = SPECIAL_DEFS.filter(card => availableSubtypes.has(card.subtype));
+  state.enemySpecial = availableSpecials.length && Math.random() < GENERAL_RATE + TACTIC_RATE
+    ? specialCard(availableSpecials[Math.floor(Math.random() * availableSpecials.length)].name)
+    : null;
 }
 
 function isSpecialActive(special, basics) {
@@ -118,6 +142,139 @@ function specialProgressText(special, basics) {
   return isSpecialActive(special, basics)
     ? `${special.name}（已呼应）`
     : `${special.name}（需${special.affinity}牌）`;
+}
+
+function rotateSpecialToBack(box) {
+  let attempts = box.length;
+  while (box[0]?.kind === "special" && attempts > 0) {
+    box.push(box.shift());
+    attempts--;
+  }
+  if (box[0]?.kind === "special") box[0] = normalCard(STAGES[state.stage].maxPower);
+}
+
+function isSpecialUnlocked(card) {
+  if (card.kind !== "special") return true;
+  if (card.subtype === "将牌") return state.totalBouts >= 3;
+  if (card.subtype === "锦囊牌") return state.totalBouts >= 5;
+  return true;
+}
+
+function hideLockedSpecials() {
+  state.boxes.forEach(box => {
+    let attempts = box.length;
+    while (box[0]?.kind === "special" && !isSpecialUnlocked(box[0]) && attempts > 0) {
+      box.push(box.shift());
+      attempts--;
+    }
+    if (box[0]?.kind === "special" && !isSpecialUnlocked(box[0])) {
+      box[0] = normalCard();
+    }
+  });
+}
+
+function ensurePlayableBoxes() {
+  let basicCount = state.boxes.filter(box => box[0]?.kind === "normal").length;
+  for (let index = state.boxes.length - 1; index >= 0 && basicCount < 3; index--) {
+    if (state.boxes[index][0]?.kind === "special") {
+      rotateSpecialToBack(state.boxes[index]);
+      basicCount++;
+    }
+  }
+}
+
+function ensureNextCardDiffers(index, previousCard) {
+  const box = state.boxes[index];
+  if (!box[0] || box[0].name !== previousCard.name) return;
+
+  const replacementIndex = box.findIndex((candidate, candidateIndex) =>
+    candidateIndex > 0 && candidate.kind === box[0].kind && candidate.name !== previousCard.name
+  );
+  if (replacementIndex > 0) {
+    [box[0], box[replacementIndex]] = [box[replacementIndex], box[0]];
+    return;
+  }
+
+  if (box[0].kind === "normal") {
+    const alternatives = TYPES.filter(type => type !== previousCard.name);
+    box[0] = normalCard(alternatives[Math.floor(Math.random() * alternatives.length)]);
+  } else {
+    const alternatives = SPECIAL_DEFS.filter(card => card.name !== previousCard.name);
+    box[0] = specialCard(alternatives[Math.floor(Math.random() * alternatives.length)].name);
+  }
+}
+
+function replacementCard(kind, blockedNames) {
+  if (kind === "normal") {
+    const alternatives = TYPES.filter(type => !blockedNames.has(type));
+    return normalCard(alternatives[Math.floor(Math.random() * alternatives.length)] || TYPES[0]);
+  }
+  const alternatives = SPECIAL_DEFS.filter(card => !blockedNames.has(card.name));
+  return specialCard((alternatives[Math.floor(Math.random() * alternatives.length)] || SPECIAL_DEFS[0]).name);
+}
+
+function ensureVisibleDiversity() {
+  const visibleCounts = {};
+  state.boxes.forEach((box, index) => {
+    const current = box[0];
+    const mustChange = current.name === state.lastTakenNames[index] || (visibleCounts[current.name] || 0) >= 2;
+    if (mustChange) {
+      const replacementIndex = box.findIndex((candidate, candidateIndex) =>
+        candidateIndex > 0 &&
+        candidate.kind === current.kind &&
+        candidate.name !== state.lastTakenNames[index] &&
+        (visibleCounts[candidate.name] || 0) < 2
+      );
+
+      const oldTop = box.shift();
+      if (replacementIndex > 0) {
+        const adjustedIndex = replacementIndex - 1;
+        const [replacement] = box.splice(adjustedIndex, 1);
+        box.unshift(replacement);
+      } else {
+        const blockedNames = new Set([
+          state.lastTakenNames[index],
+          ...Object.keys(visibleCounts).filter(name => visibleCounts[name] >= 2)
+        ].filter(Boolean));
+        box.unshift(replacementCard(current.kind, blockedNames));
+      }
+      box.push(oldTop);
+    }
+    visibleCounts[box[0].name] = (visibleCounts[box[0].name] || 0) + 1;
+  });
+}
+
+function forceVisibleSpecial(subtype) {
+  const visibleCards = state.boxes.map(box => box[0]);
+  if (visibleCards.some(card => card.subtype === subtype)) return;
+
+  const existingSpecialIndex = visibleCards.findIndex(card => card.kind === "special");
+  const targetIndex = existingSpecialIndex >= 0 ? existingSpecialIndex : state.boxes.length - 1;
+  const box = state.boxes[targetIndex];
+  const definitions = SPECIAL_DEFS.filter(card =>
+    card.subtype === subtype && card.name !== state.lastTakenNames[targetIndex]
+  );
+  const forced = definitions[Math.floor(Math.random() * definitions.length)];
+  box.push(box.shift());
+  box.unshift(specialCard(forced.name));
+}
+
+function ensureMilestoneSpecials() {
+  if (state.totalBouts === 3 && !state.milestoneGeneralShown) {
+    forceVisibleSpecial("将牌");
+    state.milestoneGeneralShown = true;
+  }
+  if (state.totalBouts === 5 && !state.milestoneTacticShown) {
+    forceVisibleSpecial("锦囊牌");
+    state.milestoneTacticShown = true;
+  }
+}
+
+function prepareChoiceRow() {
+  hideLockedSpecials();
+  ensurePlayableBoxes();
+  ensureVisibleDiversity();
+  ensureMilestoneSpecials();
 }
 
 function cardHTML(card, extra = "") {
@@ -139,9 +296,9 @@ function formationHTML(basics, special, hideBasics = false, hideSpecial = false)
 }
 
 function render() {
+  prepareChoiceRow();
   const config = STAGES[state.stage];
-  const chapter = ["一", "二", "三"][state.stage] || state.stage + 1;
-  $("stageTitle").textContent = `第${chapter}回`;
+  $("stageTitle").textContent = `第${state.defeated + 1}回 · 第${state.bout}轮`;
   $("enemyName").textContent = config.name;
   $("enemyHpText").textContent = `${Math.max(0, state.enemyHp)} / ${state.enemyMaxHp}`;
   $("playerHpText").textContent = `${Math.max(0, state.playerHp)} / ${MAX_PLAYER_HP}`;
@@ -149,7 +306,9 @@ function render() {
   $("playerHpBar").style.width = `${Math.max(0, state.playerHp / MAX_PLAYER_HP * 100)}%`;
   $("selectionProgress").textContent = `基本牌 ${state.selected.length}/3 · ${specialProgressText(state.special, state.selected)}`;
 
-  $("enemySlots").innerHTML = cardHTML(state.enemyHand[0]) + cardHTML({ hidden: true }) + cardHTML({ hidden: true });
+  $("enemySlots").innerHTML = state.enemyHand.map((card, index) =>
+    index === state.enemyRevealIndex ? cardHTML(card) : cardHTML({ hidden: true })
+  ).join("");
   $("enemySpecialSlot").innerHTML = state.enemySpecial ? cardHTML({ hidden: true }) : cardHTML(null);
   $("playerSlots").innerHTML = Array.from({ length: 3 }, (_, index) => cardHTML(state.selected[index])).join("");
   $("playerSpecialSlot").innerHTML = cardHTML(state.special);
@@ -169,14 +328,17 @@ function takeCard(index) {
 
   if (card.kind === "normal" && state.selected.length >= 3) return;
   if (card.kind === "special" && state.special) {
-    setStatus(`本轮已选择${state.special.name}，特殊牌不可更换。`);
+    setStatus(`本轮已选择${state.special.name}，特殊牌不可更换；请从基本牌中继续选择。`);
     return;
   }
 
   state.boxes[index].shift();
+  state.lastTakenNames[index] = card.name;
   if (!state.boxes[index].length) {
     state.boxes[index] = newBox(STAGES[state.stage].maxPower);
   }
+  ensurePlayableBoxes();
+  ensureNextCardDiffers(index, card);
 
   if (card.kind === "special") {
     state.special = card;
@@ -288,21 +450,43 @@ function resultBox(label, basics, special, result) {
 function showResult(playerResult, enemyResult) {
   const won = state.enemyHp <= 0;
   const lost = state.playerHp <= 0;
-  const title = won ? "文斗告捷" : lost ? "辩局失利" : "本轮论辩";
-  const note = won ? "对方论势已尽。" : lost ? "你的论势已尽。" : `对方剩余${Math.max(0, state.enemyHp)}，你剩余${Math.max(0, state.playerHp)}。`;
+  if (lost) {
+    $("phaseLabel").textContent = "终局";
+    setStatus("本局文斗已经结束。");
+    $("modalContent").innerHTML = `<section class="game-over-panel">
+      <span class="end-seal">终</span>
+      <h2>本局终了</h2>
+      <p>本局共击败</p>
+      <strong>${state.defeated}</strong>
+      <em>位对手</em>
+      <small>历经${state.totalBouts}轮 · 止于第${state.defeated + 1}回</small>
+      <button id="continueBtn" class="primary">重新开始</button>
+    </section>`;
+    openModal();
+    $("continueBtn").onclick = () => {
+      closeModal();
+      startGame(0, MAX_PLAYER_HP, 0, 1, 1, null);
+    };
+    return;
+  }
+  const title = won ? "文斗告捷" : "本轮论辩";
+  const note = won
+    ? "对方论势已尽，进入下一回。"
+    : `对方剩余${Math.max(0, state.enemyHp)}，你剩余${Math.max(0, state.playerHp)}。`;
   $("phaseLabel").textContent = "结算";
   setStatus(note);
-  $("modalContent").innerHTML = `<h2>${title}</h2><div class="result-board">${resultBox("我方", state.selected, state.special, playerResult)}${resultBox("对方", state.enemyHand, state.enemySpecial, enemyResult)}</div><p>${note}</p><button id="continueBtn" class="primary">${won ? "进入下一回" : lost ? "重新挑战" : "继续文斗"}</button>`;
+  $("modalContent").innerHTML = `<h2>${title}</h2><div class="result-board">${resultBox("对方", state.enemyHand, state.enemySpecial, enemyResult)}${resultBox("我方", state.selected, state.special, playerResult)}</div><p>${note}</p><button id="continueBtn" class="primary">${won ? "进入下一回" : "继续文斗"}</button>`;
   openModal();
   $("continueBtn").onclick = () => {
     closeModal();
-    if (won) startGame((state.stage + 1) % STAGES.length, Math.min(MAX_PLAYER_HP, state.playerHp + 25));
-    else if (lost) startGame(state.stage);
+    if (won) startGame((state.stage + 1) % STAGES.length, MAX_PLAYER_HP, state.defeated + 1, 1, state.totalBouts + 1, state.lastEnemyRevealType);
     else {
       state.selected = [];
       state.special = null;
       state.locked = false;
-      state.round++;
+      state.bout++;
+      state.totalBouts++;
+      prepareChoiceRow();
       prepareEnemy();
       $("phaseLabel").textContent = "择策";
       setStatus("观察对方的新牌，重新构建你的论辩阵容。");
@@ -312,20 +496,16 @@ function showResult(playerResult, enemyResult) {
 }
 
 function showHelp() {
-  $("modalContent").innerHTML = `<h2>玩法规则</h2>
+  $("modalContent").innerHTML = `<h2>如何文斗</h2>
     <div class="rules-list">
-      <p><b>选牌</b><span>下方五列显示当前第一张，取走前不知道下一张。</span></p>
-      <p><b>出阵</b><span>每轮选择3张基本牌，以及最多1张将牌或锦囊牌。</span></p>
-      <p><b>时机</b><span>第三张基本牌选入后立即出阵，特殊牌需要提前选择。</span></p>
-      <p><b>锁定</b><span>特殊牌选定后本轮不可更换；再次点击其他特殊牌不会取牌或推进牌列。</span></p>
-      <p><b>牌池</b><span>基本牌70%，将牌24%，锦囊牌6%。</span></p>
-      <p><b>阵营</b><span>将牌与至少1张基本牌同阵营才生效；锦囊牌无阵营限制。</span></p>
-      <p><b>克制</b><span>道义克诡辩，诡辩克事理，事理克情感，情感克道义。</span></p>
-      <p><b>呼应</b><span>两张同类伤害×1.35；三张同类伤害×2。</span></p>
+      <p><b>胜负</b><span>使敌手论势归零即可取胜并进入下一回；若我方论势归零，则本局结束。</span></p>
+      <p><b>出阵</b><span>选择3张基本牌；第三张选定后立即交锋。</span></p>
+      <p><b>特殊</b><span>第三张前可选1张。将牌需同阵营，锦囊直接生效。</span></p>
+      <p><b>克制</b><span>道义 → 诡辩 → 事理 → 情感 → 道义。</span></p>
+      <p><b>呼应</b><span>每张3点；同类2张×1.35，3张×2。</span></p>
+      <p><b>连战</b><span>每回我方论势恢复至150，对手论势逐回增加。</span></p>
     </div>
-    <div class="damage-rule"><b>基础伤害</b><span>每张3点，三张共9点</span><em>最终伤害 = 9 × 呼应倍率 × 克制倍率 × 特殊牌效果</em></div>
-    <p class="rule-note">对手由系统控制，每轮提前公开1张基本牌。具体将牌和锦囊效果以牌面为准。</p>
-    <button id="helpCloseBtn" class="primary">开始文斗</button>`;
+    <button id="helpCloseBtn" class="primary">知道了</button>`;
   openModal();
   $("helpCloseBtn").onclick = closeModal;
 }
@@ -334,7 +514,7 @@ function setStatus(text) { $("status").textContent = text; }
 function openModal() { $("modal").classList.remove("hidden"); }
 function closeModal() { $("modal").classList.add("hidden"); }
 $("helpBtn").onclick = showHelp;
-$("restartBtn").onclick = () => startGame(state.stage);
+$("restartBtn").onclick = () => startGame(0, MAX_PLAYER_HP, 0, 1, 1, null);
 $("modalClose").onclick = () => { if (!state.locked) closeModal(); };
 $("modal").onclick = event => { if (event.target === $("modal") && !state.locked) closeModal(); };
 
